@@ -247,12 +247,17 @@ async function postReview(absence) {
   const channel = await fetchTextChannel(config.absenceReviewChannelId);
   let message = absence.reviewMessageId ? await channel.messages.fetch(absence.reviewMessageId).catch(() => null) : null;
   const payload = { embeds: [formatReviewEmbed(absence)], components: [reviewButtons(absence)], allowedMentions: { users: [absence.userId], parse: [] } };
-  if (message) await message.edit(payload);
-  else {
-    message = await channel.send(payload);
-    absence.reviewMessageId = message.id;
-    saveState();
+  if (message) {
+    try { await message.edit(payload); return message; }
+    catch (error) {
+      if (error.code !== 10008) throw error;
+      console.warn(`Message de validation ${absence.reviewMessageId} supprimé entre sa récupération et sa mise à jour; création d’un nouveau message.`);
+    }
   }
+  message = await channel.send(payload);
+  absence.reviewMessageId = message.id;
+  saveState();
+  return message;
 }
 async function restorePendingReviews() {
   for (const absence of state.absences.filter(a => a.status === 'pending' || (a.status === 'cancelled' && a.reviewSyncPending))) {
@@ -307,12 +312,17 @@ function cancellationComponents(w) {
     new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('absence:cancel-confirm').setLabel('Confirmer la suppression').setStyle(ButtonStyle.Danger).setDisabled(!w.absenceId))
   ];
 }
+async function sendEphemeralWorkflow(interaction, payload, errorMessage) {
+  await interaction.deferReply({ ephemeral: true });
+  const message = await interaction.editReply(payload);
+  if (!message?.id) throw new Error(errorMessage);
+  return message;
+}
 async function openCancellationWizard(interaction) {
   const options = cancellableAbsences(interaction.user.id);
   if (!options.length) return interaction.reply({ content: 'Tu n’as aucune absence à venir ou en cours à retirer.', ephemeral: true });
   const w = { ownerId: interaction.user.id, absenceId: null, options };
-  const response = await interaction.reply({ content: 'Voici tes absences à venir ou en cours (ainsi que tes demandes en attente). Choisis celle que tu veux retirer.', components: cancellationComponents(w), ephemeral: true, withResponse: true, allowedMentions: { parse: [] } });
-  const message = response.resource?.message;
+  const message = await sendEphemeralWorkflow(interaction, { content: 'Voici tes absences à venir ou en cours (ainsi que tes demandes en attente). Choisis celle que tu veux retirer.', components: cancellationComponents(w), allowedMentions: { parse: [] } }, 'Impossible de récupérer la réponse éphémère du formulaire de retrait d’absence.');
   if (!message) throw new Error('Impossible de récupérer la réponse éphémère du formulaire de retrait d’absence.');
   cancellationWizardByMessage.set(message.id, w);
   const timer = setTimeout(() => cancellationWizardByMessage.delete(message.id), 15 * 60_000); timer.unref?.();
@@ -562,33 +572,25 @@ function workflowFrom(interaction) {
 }
 async function openSanctionWizard(interaction, quickSuspension = false) {
   const w = { kind: 'issue', ownerId: interaction.user.id, guildId, targetUserId: null, type: quickSuspension ? 'suspension3Days' : null, allowedTiers: [], quickSuspension, targetSelectionRevision: 0, mentionRoleIds: [] };
-  const response = await interaction.reply({ content: sanctionWorkflowDescription(w), components: wizardComponents(w), ephemeral: true, withResponse: true, allowedMentions: { parse: [] } });
-  const message = response.resource?.message;
-  if (!message) throw new Error('Impossible de récupérer la réponse éphémère du formulaire de sanction.');
+  const message = await sendEphemeralWorkflow(interaction, { content: sanctionWorkflowDescription(w), components: wizardComponents(w), allowedMentions: { parse: [] } }, 'Impossible de récupérer la réponse éphémère du formulaire de sanction.');
   wizardByMessage.set(message.id, w);
   const timer = setTimeout(() => wizardByMessage.delete(message.id), 15 * 60_000); timer.unref?.();
 }
 async function openRevokeWizard(interaction) {
   const w = { kind: 'revoke', ownerId: interaction.user.id, guildId, targetUserId: null, type: null, allowedTiers: [] };
-  const response = await interaction.reply({ content: sanctionWorkflowDescription(w), components: revokeWizardComponents(w), ephemeral: true, withResponse: true, allowedMentions: { parse: [] } });
-  const message = response.resource?.message;
-  if (!message) throw new Error('Impossible de récupérer la réponse éphémère du formulaire de retrait de sanction.');
+  const message = await sendEphemeralWorkflow(interaction, { content: sanctionWorkflowDescription(w), components: revokeWizardComponents(w), allowedMentions: { parse: [] } }, 'Impossible de récupérer la réponse éphémère du formulaire de retrait de sanction.');
   wizardByMessage.set(message.id, w);
   const timer = setTimeout(() => wizardByMessage.delete(message.id), 15 * 60_000); timer.unref?.();
 }
 async function openSanctionHistoryWizard(interaction) {
   const w = { kind: 'history', ownerId: interaction.user.id, guildId, targetUserId: null, activeSanctions: [], revokedSanctions: [], targetSelectionRevision: 0 };
-  const response = await interaction.reply({ content: 'Choisis une personne pour consulter ses sanctions actives et celles retirées manuellement. Les sanctions expirées ont été supprimées de la base et ne figurent plus ici. Utilise les menus séparés et les boutons de page pour parcourir l’historique.', components: sanctionHistoryComponents(w), ephemeral: true, withResponse: true, allowedMentions: { parse: [] } });
-  const message = response.resource?.message;
-  if (!message) throw new Error('Impossible de récupérer la réponse éphémère de consultation des sanctions.');
+  const message = await sendEphemeralWorkflow(interaction, { content: 'Choisis une personne pour consulter ses sanctions actives et celles retirées manuellement. Les sanctions expirées ont été supprimées de la base et ne figurent plus ici. Utilise les menus séparés et les boutons de page pour parcourir l’historique.', components: sanctionHistoryComponents(w), allowedMentions: { parse: [] } }, 'Impossible de récupérer la réponse éphémère de consultation des sanctions.');
   wizardByMessage.set(message.id, w);
   const timer = setTimeout(() => wizardByMessage.delete(message.id), 15 * 60_000); timer.unref?.();
 }
 async function openReasonEditWizard(interaction) {
   const w = { kind: 'reason-edit', ownerId: interaction.user.id, guildId, targetUserId: null, sanctions: [], sanctionId: null, targetSelectionRevision: 0 };
-  const response = await interaction.reply({ content: '**Modifier le motif d’une sanction**\nChoisis la personne concernée, puis sélectionne une de ses sanctions actives.', components: reasonEditComponents(w), ephemeral: true, withResponse: true, allowedMentions: { parse: [] } });
-  const message = response.resource?.message;
-  if (!message) throw new Error('Impossible de récupérer la réponse éphémère de modification du motif.');
+  const message = await sendEphemeralWorkflow(interaction, { content: '**Modifier le motif d’une sanction**\nChoisis la personne concernée, puis sélectionne une de ses sanctions actives.', components: reasonEditComponents(w), allowedMentions: { parse: [] } }, 'Impossible de récupérer la réponse éphémère de modification du motif.');
   wizardByMessage.set(message.id, w);
   const timer = setTimeout(() => wizardByMessage.delete(message.id), 15 * 60_000); timer.unref?.();
 }
@@ -825,9 +827,9 @@ async function handleSanctionInteraction(interaction) {
     const reason = interaction.fields.getTextInputValue('reason').trim();
     if (!reason) { await interaction.reply({ content: 'Le motif ne peut pas être vide.', ephemeral: true }); return true; }
     w.reason = reason;
-    const response = await interaction.reply({ content: `${sanctionWorkflowDescription(w)}\n**Motif :** ${safeText(reason, 300)}\nChoisis jusqu’à cinq rôles à mentionner dans le journal, puis valide.`, components: sanctionMentionComponents(w), ephemeral: true, withResponse: true, allowedMentions: { parse: [] } });
-    const message = response.resource?.message;
-    if (!message) throw new Error('Impossible de récupérer la réponse éphémère du formulaire des rôles à mentionner.');
+    await interaction.deferReply({ ephemeral: true });
+    const message = await interaction.editReply({ content: `${sanctionWorkflowDescription(w)}\n**Motif :** ${safeText(reason, 300)}\nChoisis jusqu’à cinq rôles à mentionner dans le journal, puis valide.`, components: sanctionMentionComponents(w), allowedMentions: { parse: [] } });
+    if (!message?.id) throw new Error('Impossible de récupérer la réponse éphémère du formulaire des rôles à mentionner.');
     wizardByMessage.set(message.id, w);
     const timer = setTimeout(() => wizardByMessage.delete(message.id), 15 * 60_000); timer.unref?.();
     return true;
@@ -1214,6 +1216,58 @@ async function checkWatchedRoleMembership(fetchMembers = false) {
   } catch (error) { console.error('Vérification du rôle surveillé impossible:', error.message); }
   finally { roleWatchCheckRunning = false; }
 }
+let watchedRoleAbsenceCheckRunning = false;
+async function removeAbsencesForMembersWithoutWatchedRole() {
+  if (!config.watchedRoleId || watchedRoleAbsenceCheckRunning) return;
+  watchedRoleAbsenceCheckRunning = true;
+  try {
+    const guild = client.guilds.cache.get(guildId) || await client.guilds.fetch(guildId);
+    const watchedRole = guild.roles.cache.get(config.watchedRoleId) || await guild.roles.fetch(config.watchedRoleId).catch(() => null);
+    if (!watchedRole) throw new Error(`Le rôle surveillé ${config.watchedRoleId} est introuvable.`);
+    const now = Date.now();
+    const candidateUserIds = [...new Set(state.absences
+      .filter(absence => absence.status === 'approved' && absence.endAt > now)
+      .map(absence => absence.userId))];
+    const affectedUserIds = [];
+    for (const userId of candidateUserIds) {
+      if (watchedRole.members.has(userId)) continue;
+      let member = guild.members.cache.get(userId) || null;
+      if (!member) {
+        try { member = await guild.members.fetch({ user: userId, force: true }); }
+        catch (error) {
+          if (error.code !== 10007) {
+            console.error(`Vérification du rôle surveillé pour l’absence de ${userId} impossible; nouvel essai au prochain cycle:`, error.message);
+            continue;
+          }
+        }
+      }
+      if (member?.roles.cache.has(config.watchedRoleId)) continue;
+      const suspensionRolePresent = Boolean(member?.roles.cache.has(tierRoleId('suspension3Days')));
+      const activeSuspensionInState = state.sanctions.some(s => s.userId === userId && s.type === 'suspension3Days' && s.status === 'active' && s.expiresAt > now);
+      if (suspensionRolePresent || activeSuspensionInState) continue;
+      affectedUserIds.push(userId);
+    }
+    if (!affectedUserIds.length) return;
+
+    const previousAbsences = state.absences;
+    const affected = new Set(affectedUserIds);
+    const toRemove = previousAbsences.filter(absence => affected.has(absence.userId));
+    for (const absence of toRemove) {
+      if (!['pending', 'approved'].includes(absence.status) || !absence.reviewMessageId) continue;
+      const cancelledReview = {
+        ...absence, status: 'cancelled', cancelledAt: now, cancelledBy: client.user.id, reviewSyncPending: true
+      };
+      try { await postReview(cancelledReview); }
+      catch (error) { console.error(`Absence de ${absence.userId} sera supprimée, mais le message de validation ${absence.reviewMessageId} n’a pas pu être désactivé:`, error.message); }
+    }
+    state.absences = previousAbsences.filter(absence => !affected.has(absence.userId));
+    try { saveState(); }
+    catch (error) { state.absences = previousAbsences; throw error; }
+    await refreshBoard();
+    for (const userId of affectedUserIds) console.log(`Toutes les absences supprimées pour ${userId} : rôle surveillé absent, aucune mise à pied active.`);
+  } catch (error) { console.error('Nettoyage périodique des absences selon le rôle surveillé impossible:', error.message); }
+  finally { watchedRoleAbsenceCheckRunning = false; }
+}
 let roleWatchEventTimer = null;
 client.on('guildMemberUpdate', (oldMember, newMember) => {
   if (!config.watchedRoleId || newMember.guild.id !== guildId ||
@@ -1361,11 +1415,16 @@ client.once('ready', async () => {
   await restorePendingReviews();
   await ensureSanctionPanel();
   await reconcileSanctions().catch(error => console.error('Réconciliation initiale des sanctions impossible :', error));
-  if (config.watchedRoleId) await checkWatchedRoleMembership(true);
+  if (config.watchedRoleId) {
+    await checkWatchedRoleMembership(true);
+    await removeAbsencesForMembersWithoutWatchedRole();
+  }
   setInterval(refreshBoard, 60_000);
   if (config.watchedRoleId) {
     const roleWatchTimer = setInterval(() => { void checkWatchedRoleMembership(); }, 60_000);
     roleWatchTimer.unref?.();
+    const absenceRoleTimer = setInterval(() => { void removeAbsencesForMembersWithoutWatchedRole(); }, 5 * 60_000);
+    absenceRoleTimer.unref?.();
   }
   const panelTimer = setInterval(() => { checkRequestPanel(); checkSanctionPanel(); }, 60_000);
   panelTimer.unref?.();
@@ -1410,6 +1469,10 @@ client.on('interactionCreate', async interaction => {
       return await decideAbsence(interaction, absence, 'rejected', refusalReason);
     }
   } catch (error) {
+    if (error.code === 10062) {
+      console.warn('Interaction Discord expirée avant sa réponse (Unknown interaction) ; elle ne peut plus être acquittée.');
+      return;
+    }
     console.error('Erreur de traitement d’interaction :', error);
     if (interaction.isRepliable() && interaction.deferred && !interaction.replied) await interaction.editReply('Une erreur est survenue. Vérifie le salon des logs ou contacte un administrateur.').catch(() => {});
     else if (interaction.isRepliable() && !interaction.replied) await interaction.reply({ content: 'Une erreur est survenue. Réessaie ou contacte un administrateur.', ephemeral: true }).catch(() => {});
