@@ -1,5 +1,5 @@
 const {
-  ActionRowBuilder, ButtonBuilder, ButtonStyle, Client, EmbedBuilder, GatewayIntentBits, SlashCommandBuilder,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, Client, EmbedBuilder, GatewayIntentBits, MessageFlags, SlashCommandBuilder,
   ModalBuilder, TextInputBuilder, TextInputStyle, UserSelectMenuBuilder,
   RoleSelectMenuBuilder, StringSelectMenuBuilder, StringSelectMenuOptionBuilder
 } = require('discord.js');
@@ -282,10 +282,10 @@ async function submitAbsence(interaction, targetUserId = interaction.user.id, cr
     startAt = toTimestamp(interaction.fields.getTextInputValue('start'));
     endAt = toTimestamp(interaction.fields.getTextInputValue('end'));
     if (endAt <= startAt) throw new Error('Le retour doit être après le départ.');
-  } catch (error) { return interaction.reply({ content: error.message, ephemeral: true }); }
+  } catch (error) { return interaction.reply({ content: error.message, flags: MessageFlags.Ephemeral }); }
   const reason = interaction.fields.getTextInputValue('reason').trim();
-  if (!reason) return interaction.reply({ content: 'Le motif ne peut pas être vide.', ephemeral: true });
-  await interaction.deferReply({ ephemeral: true });
+  if (!reason) return interaction.reply({ content: 'Le motif ne peut pas être vide.', flags: MessageFlags.Ephemeral });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   if (!/^\d{17,20}$/.test(targetUserId || '')) return interaction.editReply('La personne sélectionnée est invalide.');
   if (targetUserId !== interaction.user.id) {
     const targetMember = await interaction.guild.members.fetch({ user: targetUserId, force: true }).catch(() => null);
@@ -327,14 +327,14 @@ function cancellationComponents(w) {
   ];
 }
 async function sendEphemeralWorkflow(interaction, payload, errorMessage) {
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const message = await interaction.editReply(payload);
   if (!message?.id) throw new Error(errorMessage);
   return message;
 }
 async function openCancellationWizard(interaction) {
   const options = cancellableAbsences(interaction.user.id);
-  if (!options.length) return interaction.reply({ content: 'Tu n’as aucune absence à venir ou en cours à retirer.', ephemeral: true });
+  if (!options.length) return interaction.reply({ content: 'Tu n’as aucune absence à venir ou en cours à retirer.', flags: MessageFlags.Ephemeral });
   const w = { ownerId: interaction.user.id, absenceId: null, options };
   const message = await sendEphemeralWorkflow(interaction, { content: 'Voici tes absences à venir ou en cours (ainsi que tes demandes en attente). Choisis celle que tu veux retirer.', components: cancellationComponents(w), allowedMentions: { parse: [] } }, 'Impossible de récupérer la réponse éphémère du formulaire de retrait d’absence.');
   if (!message) throw new Error('Impossible de récupérer la réponse éphémère du formulaire de retrait d’absence.');
@@ -344,14 +344,14 @@ async function openCancellationWizard(interaction) {
 async function handleAbsenceCancellation(interaction) {
   if (interaction.isButton() && interaction.customId === 'absence:cancel-open') {
     if (interaction.guildId !== guildId || interaction.channelId !== config.absenceRequestChannelId) {
-      await interaction.reply({ content: 'Utilise le bouton du salon de demandes configuré.', ephemeral: true }); return true;
+      await interaction.reply({ content: 'Utilise le bouton du salon de demandes configuré.', flags: MessageFlags.Ephemeral }); return true;
     }
     await openCancellationWizard(interaction); return true;
   }
   if (interaction.isStringSelectMenu() && interaction.customId === 'absence:cancel-select') {
     const w = cancellationWizardByMessage.get(interaction.message?.id);
     if (!w || w.ownerId !== interaction.user.id || interaction.channelId !== config.absenceRequestChannelId) {
-      await interaction.reply({ content: 'Ce formulaire a expiré ou ne t’appartient pas.', ephemeral: true }); return true;
+      await interaction.reply({ content: 'Ce formulaire a expiré ou ne t’appartient pas.', flags: MessageFlags.Ephemeral }); return true;
     }
     const options = cancellableAbsences(interaction.user.id);
     const selected = options.find(a => a.id === interaction.values[0]);
@@ -363,10 +363,10 @@ async function handleAbsenceCancellation(interaction) {
   if (interaction.isButton() && interaction.customId === 'absence:cancel-confirm') {
     const w = cancellationWizardByMessage.get(interaction.message?.id);
     if (!w || w.ownerId !== interaction.user.id || interaction.channelId !== config.absenceRequestChannelId || !w.absenceId) {
-      await interaction.reply({ content: 'Ce formulaire a expiré ou ne t’appartient pas.', ephemeral: true }); return true;
+      await interaction.reply({ content: 'Ce formulaire a expiré ou ne t’appartient pas.', flags: MessageFlags.Ephemeral }); return true;
     }
     cancellationWizardByMessage.delete(interaction.message.id);
-    await interaction.deferReply({ ephemeral: true });
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const absence = state.absences.find(a => a.id === w.absenceId && a.userId === interaction.user.id && ['pending', 'approved'].includes(a.status) && a.endAt > Date.now());
     if (!absence) return interaction.editReply('Cette absence n’est plus disponible à la suppression.');
     if (absenceCancellationInFlight.has(absence.id)) return interaction.editReply('Le retrait de cette absence est déjà en cours.');
@@ -389,11 +389,11 @@ async function handleAbsenceCancellation(interaction) {
   return false;
 }
 async function decideAbsence(interaction, absence, decision, refusalReason = null) {
-  if (absence.status !== 'pending') return interaction.reply({ content: 'Cette demande a déjà été traitée.', ephemeral: true });
-  if (absenceCancellationInFlight.has(absence.id)) return interaction.reply({ content: 'Une autre action est déjà en cours pour cette demande.', ephemeral: true });
+  if (absence.status !== 'pending') return interaction.reply({ content: 'Cette demande a déjà été traitée.', flags: MessageFlags.Ephemeral });
+  if (absenceCancellationInFlight.has(absence.id)) return interaction.reply({ content: 'Une autre action est déjà en cours pour cette demande.', flags: MessageFlags.Ephemeral });
   absenceCancellationInFlight.add(absence.id);
   try {
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   if (absence.status !== 'pending') return interaction.editReply('Cette demande a déjà été traitée ou annulée.');
   const previous = { status: absence.status, decidedBy: absence.decidedBy, decidedAt: absence.decidedAt, decisionReason: absence.decisionReason };
   absence.status = decision;
@@ -622,30 +622,30 @@ function createSanctionReasonModal(nonce) {
 async function handleSanctionInteraction(interaction) {
   if (interaction.isButton() && ['sanction:open', 'sanction:open-suspension'].includes(interaction.customId)) {
     if (interaction.guildId !== guildId || interaction.channelId !== config.sanctionPanelChannelId) {
-      await interaction.reply({ content: 'Utilise le panneau du salon de sanctions configuré.', ephemeral: true }); return true;
+      await interaction.reply({ content: 'Utilise le panneau du salon de sanctions configuré.', flags: MessageFlags.Ephemeral }); return true;
     }
     await openSanctionWizard(interaction, interaction.customId === 'sanction:open-suspension'); return true;
   }
   if (interaction.isButton() && interaction.customId === 'sanction:remove') {
     if (interaction.guildId !== guildId || interaction.channelId !== config.sanctionPanelChannelId) {
-      await interaction.reply({ content: 'Utilise le panneau du salon de sanctions configuré.', ephemeral: true }); return true;
+      await interaction.reply({ content: 'Utilise le panneau du salon de sanctions configuré.', flags: MessageFlags.Ephemeral }); return true;
     }
     await openRevokeWizard(interaction); return true;
   }
   if (interaction.isButton() && interaction.customId === 'sanction:view') {
     if (interaction.guildId !== guildId || interaction.channelId !== config.sanctionPanelChannelId) {
-      await interaction.reply({ content: 'Utilise le panneau du salon de sanctions configuré.', ephemeral: true }); return true;
+      await interaction.reply({ content: 'Utilise le panneau du salon de sanctions configuré.', flags: MessageFlags.Ephemeral }); return true;
     }
     await openSanctionHistoryWizard(interaction); return true;
   }
   if (interaction.isButton() && interaction.customId === 'sanction:edit-reason') {
     if (interaction.guildId !== guildId || interaction.channelId !== config.sanctionPanelChannelId) {
-      await interaction.reply({ content: 'Utilise le panneau du salon de sanctions configuré.', ephemeral: true }); return true;
+      await interaction.reply({ content: 'Utilise le panneau du salon de sanctions configuré.', flags: MessageFlags.Ephemeral }); return true;
     }
     await openReasonEditWizard(interaction); return true;
   }
   if (interaction.isUserSelectMenu() && interaction.customId === 'sanction:target') {
-    const w = workflowFrom(interaction); if (!w) { await interaction.reply({ content: 'Ce formulaire a expiré ou ne t’appartient pas.', ephemeral: true }); return true; }
+    const w = workflowFrom(interaction); if (!w) { await interaction.reply({ content: 'Ce formulaire a expiré ou ne t’appartient pas.', flags: MessageFlags.Ephemeral }); return true; }
     await interaction.deferUpdate();
     const revision = w.targetSelectionRevision = (w.targetSelectionRevision || 0) + 1;
     const targetId = interaction.values[0];
@@ -695,7 +695,7 @@ async function handleSanctionInteraction(interaction) {
   }
   if (interaction.isStringSelectMenu() && ['sanction:history-active', 'sanction:history-revoked'].includes(interaction.customId)) {
     const w = workflowFrom(interaction);
-    if (!w || w.kind !== 'history' || !w.targetUserId) { await interaction.reply({ content: 'Cette consultation a expiré ou ne t’appartient pas.', ephemeral: true }); return true; }
+    if (!w || w.kind !== 'history' || !w.targetUserId) { await interaction.reply({ content: 'Cette consultation a expiré ou ne t’appartient pas.', flags: MessageFlags.Ephemeral }); return true; }
     const category = interaction.customId.endsWith('active') ? 'active' : 'revoked';
     if (interaction.values[0] === 'none') {
       await interaction.update({ content: `Aucune sanction ${category === 'active' ? 'active' : 'retirée manuellement'} enregistrée pour cette personne.`, embeds: [], components: sanctionHistoryComponents(w), allowedMentions: { parse: [] } });
@@ -717,7 +717,7 @@ async function handleSanctionInteraction(interaction) {
   }
   if (interaction.isButton() && interaction.customId.startsWith('sanction:history-page:')) {
     const w = workflowFrom(interaction);
-    if (!w || w.kind !== 'history' || !w.targetUserId) { await interaction.reply({ content: 'Cette consultation a expiré ou ne t’appartient pas.', ephemeral: true }); return true; }
+    if (!w || w.kind !== 'history' || !w.targetUserId) { await interaction.reply({ content: 'Cette consultation a expiré ou ne t’appartient pas.', flags: MessageFlags.Ephemeral }); return true; }
     const [, , category, direction] = interaction.customId.split(':');
     if (!['active', 'revoked'].includes(category) || !['prev', 'next'].includes(direction)) return true;
     const sanctions = sanctionsByStatusForUser(w.targetUserId, category);
@@ -731,7 +731,7 @@ async function handleSanctionInteraction(interaction) {
   }
   if (interaction.isStringSelectMenu() && interaction.customId === 'sanction:reason-edit-select') {
     const w = workflowFrom(interaction);
-    if (!w || w.kind !== 'reason-edit') { await interaction.reply({ content: 'Ce formulaire a expiré ou ne t’appartient pas.', ephemeral: true }); return true; }
+    if (!w || w.kind !== 'reason-edit') { await interaction.reply({ content: 'Ce formulaire a expiré ou ne t’appartient pas.', flags: MessageFlags.Ephemeral }); return true; }
     const sanction = activeSanctionsForUser(w.targetUserId).find(s => s.id === interaction.values[0]);
     if (!sanction) { await interaction.update({ content: 'Cette sanction n’est plus active. Choisis de nouveau la personne.', components: reasonEditComponents({ ...w, targetUserId: null, sanctions: [], sanctionId: null }) }); wizardByMessage.set(interaction.message.id, { ...w, targetUserId: null, sanctions: [], sanctionId: null }); return true; }
     w.sanctions = activeSanctionsForUser(w.targetUserId);
@@ -742,7 +742,7 @@ async function handleSanctionInteraction(interaction) {
   if (interaction.isButton() && interaction.customId === 'sanction:reason-edit-continue') {
     const w = workflowFrom(interaction);
     const sanction = w?.kind === 'reason-edit' ? activeSanctionsForUser(w.targetUserId).find(s => s.id === w.sanctionId) : null;
-    if (!w || !sanction) { await interaction.reply({ content: 'Cette sanction n’est plus active. Recommence le parcours.', ephemeral: true }); return true; }
+    if (!w || !sanction) { await interaction.reply({ content: 'Cette sanction n’est plus active. Recommence le parcours.', flags: MessageFlags.Ephemeral }); return true; }
     const nonce = randomUUID();
     wizardByNonce.set(nonce, { ...w, oldReason: sanction.reason, sanctionId: sanction.id });
     wizardByMessage.delete(interaction.message.id);
@@ -752,7 +752,7 @@ async function handleSanctionInteraction(interaction) {
     await interaction.showModal(modal); return true;
   }
   if (interaction.isStringSelectMenu() && interaction.customId === 'sanction:tier') {
-    const w = workflowFrom(interaction); if (!w) { await interaction.reply({ content: 'Ce formulaire a expiré ou ne t’appartient pas.', ephemeral: true }); return true; }
+    const w = workflowFrom(interaction); if (!w) { await interaction.reply({ content: 'Ce formulaire a expiré ou ne t’appartient pas.', flags: MessageFlags.Ephemeral }); return true; }
     await interaction.deferUpdate();
     const member = w.targetUserId ? await interaction.guild.members.fetch({ user: w.targetUserId, force: true }).catch(() => null) : null;
     w.allowedTiers = w.kind === 'revoke' ? revocableTiers(member) : eligibleTiers(member);
@@ -772,14 +772,14 @@ async function handleSanctionInteraction(interaction) {
     return true;
   }
   if (interaction.isRoleSelectMenu() && interaction.customId === 'sanction:mentions') {
-    const w = workflowFrom(interaction); if (!w) { await interaction.reply({ content: 'Ce formulaire a expiré ou ne t’appartient pas.', ephemeral: true }); return true; }
+    const w = workflowFrom(interaction); if (!w) { await interaction.reply({ content: 'Ce formulaire a expiré ou ne t’appartient pas.', flags: MessageFlags.Ephemeral }); return true; }
     w.mentionRoleIds = interaction.values.slice(0, 5); await refreshWizard(interaction, w); return true;
   }
   if (interaction.isButton() && interaction.customId === 'sanction:remove-confirm') {
     const w = workflowFrom(interaction);
-    if (!w || w.kind !== 'revoke' || !w.targetUserId || !w.type) { await interaction.reply({ content: 'Choisis une personne et une sanction active à retirer.', ephemeral: true }); return true; }
+    if (!w || w.kind !== 'revoke' || !w.targetUserId || !w.type) { await interaction.reply({ content: 'Choisis une personne et une sanction active à retirer.', flags: MessageFlags.Ephemeral }); return true; }
     wizardByMessage.delete(interaction.message.id);
-    await interaction.deferReply({ ephemeral: true });
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const member = await interaction.guild.members.fetch({ user: w.targetUserId, force: true }).catch(() => null);
     if (!member || !revocableTiers(member).includes(w.type)) {
       await interaction.editReply('Cette sanction n’est plus active ou la personne n’est plus sur le serveur.'); return true;
@@ -788,13 +788,13 @@ async function handleSanctionInteraction(interaction) {
   }
   if (interaction.isButton() && interaction.customId === 'sanction:apply') {
     const w = workflowFrom(interaction);
-    if (!w || !w.reason) { await interaction.reply({ content: 'Ce formulaire a expiré ou ne t’appartient pas.', ephemeral: true }); return true; }
+    if (!w || !w.reason) { await interaction.reply({ content: 'Ce formulaire a expiré ou ne t’appartient pas.', flags: MessageFlags.Ephemeral }); return true; }
     wizardByMessage.delete(interaction.message.id);
-    await interaction.deferReply({ ephemeral: true });
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     await issueSanction(interaction, w, w.reason); return true;
   }
   if (interaction.isButton() && interaction.customId === 'sanction:continue') {
-    const w = workflowFrom(interaction); if (!w) { await interaction.reply({ content: 'Ce formulaire a expiré ou ne t’appartient pas.', ephemeral: true }); return true; }
+    const w = workflowFrom(interaction); if (!w) { await interaction.reply({ content: 'Ce formulaire a expiré ou ne t’appartient pas.', flags: MessageFlags.Ephemeral }); return true; }
     if (!w.targetUserId || !w.type || !w.allowedTiers.includes(w.type)) {
       if (!w.allowedTiers.includes(w.type)) w.type = null;
       await interaction.update({ content: `${sanctionWorkflowDescription(w)}\n⚠️ Sélectionne une sanction autorisée pour la personne.`, components: wizardComponents(w), allowedMentions: { parse: [] } }); return true;
@@ -807,14 +807,14 @@ async function handleSanctionInteraction(interaction) {
     const nonce = interaction.customId.slice('sanction:edit-reason:'.length);
     const w = wizardByNonce.get(nonce);
     if (!w || w.kind !== 'reason-edit' || w.ownerId !== interaction.user.id || interaction.guildId !== guildId || interaction.channelId !== config.sanctionPanelChannelId) {
-      await interaction.reply({ content: 'Ce formulaire a expiré ou ne t’appartient pas.', ephemeral: true }); return true;
+      await interaction.reply({ content: 'Ce formulaire a expiré ou ne t’appartient pas.', flags: MessageFlags.Ephemeral }); return true;
     }
     const sanction = activeSanctionsForUser(w.targetUserId).find(s => s.id === w.sanctionId);
     const newReason = interaction.fields.getTextInputValue('reason').trim();
-    if (!sanction) { wizardByNonce.delete(nonce); await interaction.reply({ content: 'Cette sanction n’est plus active ; son motif n’a pas été modifié.', ephemeral: true }); return true; }
-    if (!newReason) { await interaction.reply({ content: 'Le nouveau motif ne peut pas être vide.', ephemeral: true }); return true; }
-    if (newReason === sanction.reason) { wizardByNonce.delete(nonce); await interaction.reply({ content: 'Le motif est identique à l’actuel ; aucune modification effectuée.', ephemeral: true }); return true; }
-    await interaction.deferReply({ ephemeral: true });
+    if (!sanction) { wizardByNonce.delete(nonce); await interaction.reply({ content: 'Cette sanction n’est plus active ; son motif n’a pas été modifié.', flags: MessageFlags.Ephemeral }); return true; }
+    if (!newReason) { await interaction.reply({ content: 'Le nouveau motif ne peut pas être vide.', flags: MessageFlags.Ephemeral }); return true; }
+    if (newReason === sanction.reason) { wizardByNonce.delete(nonce); await interaction.reply({ content: 'Le motif est identique à l’actuel ; aucune modification effectuée.', flags: MessageFlags.Ephemeral }); return true; }
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const previous = { reason: sanction.reason, previousReason: sanction.previousReason, reasonChangedAt: sanction.reasonChangedAt, reasonChangedBy: sanction.reasonChangedBy, reasonChangeLogPending: sanction.reasonChangeLogPending };
     sanction.previousReason = sanction.reason;
     sanction.reason = newReason;
@@ -835,13 +835,13 @@ async function handleSanctionInteraction(interaction) {
   if (interaction.isModalSubmit() && interaction.customId.startsWith('sanction:reason:')) {
     const nonce = interaction.customId.slice('sanction:reason:'.length); const w = wizardByNonce.get(nonce);
     if (!w || w.ownerId !== interaction.user.id || interaction.guildId !== guildId || interaction.channelId !== config.sanctionPanelChannelId) {
-      await interaction.reply({ content: 'Ce formulaire a expiré ou ne t’appartient pas.', ephemeral: true }); return true;
+      await interaction.reply({ content: 'Ce formulaire a expiré ou ne t’appartient pas.', flags: MessageFlags.Ephemeral }); return true;
     }
     wizardByNonce.delete(nonce);
     const reason = interaction.fields.getTextInputValue('reason').trim();
-    if (!reason) { await interaction.reply({ content: 'Le motif ne peut pas être vide.', ephemeral: true }); return true; }
+    if (!reason) { await interaction.reply({ content: 'Le motif ne peut pas être vide.', flags: MessageFlags.Ephemeral }); return true; }
     w.reason = reason;
-    await interaction.deferReply({ ephemeral: true });
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const message = await interaction.editReply({ content: `${sanctionWorkflowDescription(w)}\n**Motif :** ${safeText(reason, 300)}\nChoisis jusqu’à cinq rôles à mentionner dans le journal, puis valide.`, components: sanctionMentionComponents(w), allowedMentions: { parse: [] } });
     if (!message?.id) throw new Error('Impossible de récupérer la réponse éphémère du formulaire des rôles à mentionner.');
     wizardByMessage.set(message.id, w);
@@ -1323,10 +1323,10 @@ async function checkRequestPanel() {
 async function handleDelegatedAbsenceInteraction(interaction) {
   if (interaction.isButton() && interaction.customId === 'absence:create-for-other') {
     if (interaction.guildId !== guildId || interaction.channelId !== config.absenceRequestChannelId) {
-      await interaction.reply({ content: 'Utilise le panneau du salon de demandes configuré.', ephemeral: true }); return true;
+      await interaction.reply({ content: 'Utilise le panneau du salon de demandes configuré.', flags: MessageFlags.Ephemeral }); return true;
     }
     if (interaction.user.id !== '1239641924407660604') {
-      await interaction.reply({ content: 'Seul le responsable autorisé peut créer une absence pour une autre personne.', ephemeral: true }); return true;
+      await interaction.reply({ content: 'Seul le responsable autorisé peut créer une absence pour une autre personne.', flags: MessageFlags.Ephemeral }); return true;
     }
     await openDelegatedAbsenceWizard(interaction); return true;
   }
@@ -1334,7 +1334,7 @@ async function handleDelegatedAbsenceInteraction(interaction) {
     const wizard = delegatedAbsenceWizardByMessage.get(interaction.message?.id);
     if (!wizard || wizard.ownerId !== interaction.user.id || interaction.user.id !== '1239641924407660604' ||
         interaction.guildId !== guildId || interaction.channelId !== config.absenceRequestChannelId) {
-      await interaction.reply({ content: 'Ce formulaire a expiré ou ne t’appartient pas.', ephemeral: true }); return true;
+      await interaction.reply({ content: 'Ce formulaire a expiré ou ne t’appartient pas.', flags: MessageFlags.Ephemeral }); return true;
     }
     const nonce = randomUUID();
     delegatedAbsenceWizardByNonce.set(nonce, { ownerId: wizard.ownerId, targetUserId: interaction.values[0] });
@@ -1348,7 +1348,7 @@ async function handleDelegatedAbsenceInteraction(interaction) {
     const wizard = delegatedAbsenceWizardByNonce.get(nonce);
     if (!wizard || wizard.ownerId !== interaction.user.id || interaction.user.id !== '1239641924407660604' ||
         interaction.guildId !== guildId || interaction.channelId !== config.absenceRequestChannelId) {
-      await interaction.reply({ content: 'Ce formulaire a expiré ou ne t’appartient pas.', ephemeral: true }); return true;
+      await interaction.reply({ content: 'Ce formulaire a expiré ou ne t’appartient pas.', flags: MessageFlags.Ephemeral }); return true;
     }
     delegatedAbsenceWizardByNonce.delete(nonce);
     await submitAbsence(interaction, wizard.targetUserId, wizard.ownerId);
@@ -1370,15 +1370,15 @@ client.on('guildCreate', guild => { void leaveUnauthorizedGuild(guild); });
 async function handleWarnCleanupCommand(interaction) {
   if (!interaction.isChatInputCommand() || interaction.commandName !== WARN_CLEANUP_COMMAND_NAME) return false;
   if (interaction.guildId !== guildId) {
-    await interaction.reply({ content: 'Cette commande est disponible uniquement sur le serveur configuré.', ephemeral: true }); return true;
+    await interaction.reply({ content: 'Cette commande est disponible uniquement sur le serveur configuré.', flags: MessageFlags.Ephemeral }); return true;
   }
   if (interaction.user.id !== '1239641924407660604') {
-    await interaction.reply({ content: 'Tu n’es pas autorisé à lancer ce nettoyage.', ephemeral: true }); return true;
+    await interaction.reply({ content: 'Tu n’es pas autorisé à lancer ce nettoyage.', flags: MessageFlags.Ephemeral }); return true;
   }
   if (!config.watchedRoleId) {
-    await interaction.reply({ content: 'Configure d’abord `watchedRoleId` dans `config.json`.', ephemeral: true }); return true;
+    await interaction.reply({ content: 'Configure d’abord `watchedRoleId` dans `config.json`.', flags: MessageFlags.Ephemeral }); return true;
   }
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   try {
     const guild = await client.guilds.fetch(guildId);
     const watchedRole = await guild.roles.fetch(config.watchedRoleId).catch(() => null);
@@ -1425,10 +1425,10 @@ async function handleWarnCleanupCommand(interaction) {
 async function handleAutoRoleCommand(interaction) {
   if (!interaction.isChatInputCommand() || interaction.commandName !== AUTO_ROLE_COMMAND_NAME) return false;
   if (interaction.user.id !== '1239641924407660604') {
-    await interaction.reply({ content: 'Tu n’es pas autorisé à modifier ce réglage.', ephemeral: true }); return true;
+    await interaction.reply({ content: 'Tu n’es pas autorisé à modifier ce réglage.', flags: MessageFlags.Ephemeral }); return true;
   }
   if (interaction.guildId !== guildId) {
-    await interaction.reply({ content: 'Cette commande est disponible uniquement sur le serveur configuré.', ephemeral: true }); return true;
+    await interaction.reply({ content: 'Cette commande est disponible uniquement sur le serveur configuré.', flags: MessageFlags.Ephemeral }); return true;
   }
   const previous = state.autoRestoreSanctionRoles;
   const requested = interaction.options.getBoolean('actif', true);
@@ -1436,7 +1436,7 @@ async function handleAutoRoleCommand(interaction) {
     try { await reconcileSanctions(); }
     catch (error) {
       console.error('Capture des rôles retirés pendant la désactivation impossible :', error);
-      await interaction.reply({ content: 'Impossible de vérifier les rôles avant la réactivation. Le réglage reste désactivé ; réessaie dans un instant.', ephemeral: true });
+      await interaction.reply({ content: 'Impossible de vérifier les rôles avant la réactivation. Le réglage reste désactivé ; réessaie dans un instant.', flags: MessageFlags.Ephemeral });
       return true;
     }
   }
@@ -1445,9 +1445,9 @@ async function handleAutoRoleCommand(interaction) {
   catch (error) {
     state.autoRestoreSanctionRoles = previous;
     console.error('Enregistrement du réglage de remise automatique impossible :', error);
-    await interaction.reply({ content: 'Le réglage n’a pas pu être enregistré.', ephemeral: true }); return true;
+    await interaction.reply({ content: 'Le réglage n’a pas pu être enregistré.', flags: MessageFlags.Ephemeral }); return true;
   }
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   await reconcileSanctions().catch(error => console.error('Réconciliation après changement du réglage impossible :', error));
   await interaction.editReply(state.autoRestoreSanctionRoles
     ? 'La remise automatique des rôles de sanction est activée. Les rôles retirés pendant qu’elle était désactivée ne seront pas remis automatiquement.'
@@ -1490,18 +1490,18 @@ client.on('interactionCreate', async interaction => {
     if (interaction.guildId !== guildId) return;
     if (await handleAbsenceCancellation(interaction)) return;
     if (interaction.isButton() && interaction.customId === 'absence:create') {
-      if (interaction.channelId !== config.absenceRequestChannelId) return interaction.reply({ content: 'Utilise le panneau de demande configuré.', ephemeral: true });
+      if (interaction.channelId !== config.absenceRequestChannelId) return interaction.reply({ content: 'Utilise le panneau de demande configuré.', flags: MessageFlags.Ephemeral });
       return interaction.showModal(createRequestModal());
     }
     if (interaction.isModalSubmit() && interaction.customId === 'absence:submit') {
-      if (interaction.channelId !== config.absenceRequestChannelId) return interaction.reply({ content: 'Cette demande ne peut pas être envoyée depuis ce salon.', ephemeral: true });
+      if (interaction.channelId !== config.absenceRequestChannelId) return interaction.reply({ content: 'Cette demande ne peut pas être envoyée depuis ce salon.', flags: MessageFlags.Ephemeral });
       return await submitAbsence(interaction);
     }
     if (interaction.isButton() && (interaction.customId.startsWith('absence:approve:') || interaction.customId.startsWith('absence:reject:'))) {
-      if (interaction.channelId !== config.absenceReviewChannelId) return interaction.reply({ content: 'Cette action est réservée au salon de validation configuré.', ephemeral: true });
+      if (interaction.channelId !== config.absenceReviewChannelId) return interaction.reply({ content: 'Cette action est réservée au salon de validation configuré.', flags: MessageFlags.Ephemeral });
       const [, action, id] = interaction.customId.split(':');
       const absence = state.absences.find(a => a.id === id);
-      if (!absence) return interaction.reply({ content: 'Demande introuvable.', ephemeral: true });
+      if (!absence) return interaction.reply({ content: 'Demande introuvable.', flags: MessageFlags.Ephemeral });
       if (action === 'reject') {
         const modal = new ModalBuilder().setCustomId(`absence:reject-reason:${id}`).setTitle('Motif du refus').addComponents(
           new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('reason').setLabel('Raison communiquée à la personne').setStyle(TextInputStyle.Paragraph).setMaxLength(800).setRequired(true))
@@ -1511,12 +1511,12 @@ client.on('interactionCreate', async interaction => {
       return await decideAbsence(interaction, absence, 'approved');
     }
     if (interaction.isModalSubmit() && interaction.customId.startsWith('absence:reject-reason:')) {
-      if (interaction.channelId !== config.absenceReviewChannelId) return interaction.reply({ content: 'Cette action est réservée au salon de validation configuré.', ephemeral: true });
+      if (interaction.channelId !== config.absenceReviewChannelId) return interaction.reply({ content: 'Cette action est réservée au salon de validation configuré.', flags: MessageFlags.Ephemeral });
       const id = interaction.customId.slice('absence:reject-reason:'.length);
       const absence = state.absences.find(a => a.id === id);
-      if (!absence) return interaction.reply({ content: 'Demande introuvable.', ephemeral: true });
+      if (!absence) return interaction.reply({ content: 'Demande introuvable.', flags: MessageFlags.Ephemeral });
       const refusalReason = interaction.fields.getTextInputValue('reason').trim();
-      if (!refusalReason) return interaction.reply({ content: 'Le motif du refus ne peut pas être vide.', ephemeral: true });
+      if (!refusalReason) return interaction.reply({ content: 'Le motif du refus ne peut pas être vide.', flags: MessageFlags.Ephemeral });
       return await decideAbsence(interaction, absence, 'rejected', refusalReason);
     }
   } catch (error) {
@@ -1526,7 +1526,7 @@ client.on('interactionCreate', async interaction => {
     }
     console.error('Erreur de traitement d’interaction :', error);
     if (interaction.isRepliable() && interaction.deferred && !interaction.replied) await interaction.editReply('Une erreur est survenue. Vérifie le salon des logs ou contacte un administrateur.').catch(() => {});
-    else if (interaction.isRepliable() && !interaction.replied) await interaction.reply({ content: 'Une erreur est survenue. Réessaie ou contacte un administrateur.', ephemeral: true }).catch(() => {});
+    else if (interaction.isRepliable() && !interaction.replied) await interaction.reply({ content: 'Une erreur est survenue. Réessaie ou contacte un administrateur.', flags: MessageFlags.Ephemeral }).catch(() => {});
   }
 });
 client.on('error', error => console.error('Discord client error:', error));
