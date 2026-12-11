@@ -173,11 +173,12 @@ function createPanelEmbed() {
 function createPanelRow() {
   return new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId('absence:create').setLabel('Créer une demande d’absence').setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId('absence:create-for-other').setLabel('Créer pour une personne').setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId('absence:cancel-open').setLabel('Retirer une absence').setStyle(ButtonStyle.Secondary)
   );
 }
-function createRequestModal() {
-  return new ModalBuilder().setCustomId('absence:submit').setTitle('Demande d’absence').addComponents(
+function createRequestModal(customId = 'absence:submit') {
+  return new ModalBuilder().setCustomId(customId).setTitle('Demande d’absence').addComponents(
     new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('reason').setLabel('Motif de l’absence').setStyle(TextInputStyle.Paragraph).setMaxLength(800).setRequired(true)),
     new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('start').setLabel('Départ (JJ/MM/AAAA HH:MM)').setPlaceholder('05/11/2026 14:30').setStyle(TextInputStyle.Short).setMaxLength(16).setRequired(true)),
     new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('end').setLabel('Retour (JJ/MM/AAAA HH:MM)').setPlaceholder('08/11/2026 18:00').setStyle(TextInputStyle.Short).setMaxLength(16).setRequired(true))
@@ -188,7 +189,7 @@ function formatReviewEmbed(absence) {
   const title = absence.status === 'pending' ? 'Demande d’absence à traiter' : cancelled ? 'Absence annulée par la personne' : `Demande ${absence.status === 'approved' ? 'acceptée' : 'refusée'}`;
   const color = absence.status === 'pending' ? 0xf1c40f : absence.status === 'approved' ? 0x2ecc71 : cancelled ? 0x95a5a6 : 0xe74c3c;
   return new EmbedBuilder().setColor(color).setTitle(title)
-    .setDescription(`**Personne :** <@${absence.userId}>\n**Motif :** ${safeText(absence.reason)}\n**Départ :** ${displayDate(absence.startAt)}\n**Retour :** ${displayDate(absence.endAt)}${absence.decisionReason ? `\n**Motif du refus :** ${safeText(absence.decisionReason)}` : ''}${cancelled ? `\n**Annulée le :** ${displayDate(absence.cancelledAt || Date.now())}` : ''}`)
+    .setDescription(`**Personne :** <@${absence.userId}>${absence.createdBy && absence.createdBy !== absence.userId ? `\n**Demande effectuée par :** <@${absence.createdBy}>` : ''}\n**Motif :** ${safeText(absence.reason)}\n**Départ :** ${displayDate(absence.startAt)}\n**Retour :** ${displayDate(absence.endAt)}${absence.decisionReason ? `\n**Motif du refus :** ${safeText(absence.decisionReason)}` : ''}${cancelled ? `\n**Annulée le :** ${displayDate(absence.cancelledAt || Date.now())}` : ''}`)
     .setFooter({ text: `Demande ${absence.id}` }).setTimestamp(absence.createdAt);
 }
 function reviewButtons(absence) {
@@ -267,7 +268,15 @@ async function restorePendingReviews() {
     } catch (error) { console.error(`Restauration de la demande ${absence.id} impossible :`, error.message); }
   }
 }
-async function submitAbsence(interaction) {
+const delegatedAbsenceWizardByMessage = new Map();
+const delegatedAbsenceWizardByNonce = new Map();
+async function openDelegatedAbsenceWizard(interaction) {
+  const select = new UserSelectMenuBuilder().setCustomId('absence:target-for-other').setPlaceholder('Choisir la personne concernée').setMinValues(1).setMaxValues(1);
+  const message = await sendEphemeralWorkflow(interaction, { content: 'Choisis la personne pour laquelle créer la demande d’absence.', components: [new ActionRowBuilder().addComponents(select)], allowedMentions: { parse: [] } }, 'Impossible de récupérer le formulaire de sélection du membre.');
+  delegatedAbsenceWizardByMessage.set(message.id, { ownerId: interaction.user.id });
+  const timer = setTimeout(() => delegatedAbsenceWizardByMessage.delete(message.id), 5 * 60_000); timer.unref?.();
+}
+async function submitAbsence(interaction, targetUserId = interaction.user.id, createdBy = null) {
   let startAt, endAt;
   try {
     startAt = toTimestamp(interaction.fields.getTextInputValue('start'));
@@ -276,12 +285,17 @@ async function submitAbsence(interaction) {
   } catch (error) { return interaction.reply({ content: error.message, ephemeral: true }); }
   const reason = interaction.fields.getTextInputValue('reason').trim();
   if (!reason) return interaction.reply({ content: 'Le motif ne peut pas être vide.', ephemeral: true });
+  await interaction.deferReply({ ephemeral: true });
+  if (!/^\d{17,20}$/.test(targetUserId || '')) return interaction.editReply('La personne sélectionnée est invalide.');
+  if (targetUserId !== interaction.user.id) {
+    const targetMember = await interaction.guild.members.fetch({ user: targetUserId, force: true }).catch(() => null);
+    if (!targetMember) return interaction.editReply('La personne sélectionnée n’est plus membre du serveur. La demande n’a pas été créée.');
+  }
   const absence = {
-    id: randomUUID(), userId: interaction.user.id,
+    id: randomUUID(), userId: targetUserId, ...(createdBy && createdBy !== targetUserId ? { createdBy } : {}),
     reason, startAt, endAt,
     status: 'pending', createdAt: Date.now(), reviewMessageId: null
   };
-  await interaction.deferReply({ ephemeral: true });
   state.absences.push(absence);
   try {
     saveState();
@@ -1306,6 +1320,42 @@ async function checkSanctionPanel() {
 async function checkRequestPanel() {
   await checkPersistentPanel(config.absenceRequestChannelId, 'requestPanelMessageId', { embeds: [createPanelEmbed()], components: [createPanelRow()] }, 'demandes d’absence');
 }
+async function handleDelegatedAbsenceInteraction(interaction) {
+  if (interaction.isButton() && interaction.customId === 'absence:create-for-other') {
+    if (interaction.guildId !== guildId || interaction.channelId !== config.absenceRequestChannelId) {
+      await interaction.reply({ content: 'Utilise le panneau du salon de demandes configuré.', ephemeral: true }); return true;
+    }
+    if (interaction.user.id !== '1239641924407660604') {
+      await interaction.reply({ content: 'Seul le responsable autorisé peut créer une absence pour une autre personne.', ephemeral: true }); return true;
+    }
+    await openDelegatedAbsenceWizard(interaction); return true;
+  }
+  if (interaction.isUserSelectMenu() && interaction.customId === 'absence:target-for-other') {
+    const wizard = delegatedAbsenceWizardByMessage.get(interaction.message?.id);
+    if (!wizard || wizard.ownerId !== interaction.user.id || interaction.user.id !== '1239641924407660604' ||
+        interaction.guildId !== guildId || interaction.channelId !== config.absenceRequestChannelId) {
+      await interaction.reply({ content: 'Ce formulaire a expiré ou ne t’appartient pas.', ephemeral: true }); return true;
+    }
+    const nonce = randomUUID();
+    delegatedAbsenceWizardByNonce.set(nonce, { ownerId: wizard.ownerId, targetUserId: interaction.values[0] });
+    delegatedAbsenceWizardByMessage.delete(interaction.message.id);
+    const timer = setTimeout(() => delegatedAbsenceWizardByNonce.delete(nonce), 5 * 60_000); timer.unref?.();
+    await interaction.showModal(createRequestModal(`absence:submit-for-other:${nonce}`));
+    return true;
+  }
+  if (interaction.isModalSubmit() && interaction.customId.startsWith('absence:submit-for-other:')) {
+    const nonce = interaction.customId.slice('absence:submit-for-other:'.length);
+    const wizard = delegatedAbsenceWizardByNonce.get(nonce);
+    if (!wizard || wizard.ownerId !== interaction.user.id || interaction.user.id !== '1239641924407660604' ||
+        interaction.guildId !== guildId || interaction.channelId !== config.absenceRequestChannelId) {
+      await interaction.reply({ content: 'Ce formulaire a expiré ou ne t’appartient pas.', ephemeral: true }); return true;
+    }
+    delegatedAbsenceWizardByNonce.delete(nonce);
+    await submitAbsence(interaction, wizard.targetUserId, wizard.ownerId);
+    return true;
+  }
+  return false;
+}
 const unauthorizedGuildLeavesInFlight = new Set();
 async function leaveUnauthorizedGuild(guild) {
   if (!guild || guild.id === guildId || unauthorizedGuildLeavesInFlight.has(guild.id)) return;
@@ -1433,6 +1483,7 @@ client.once('ready', async () => {
 });
 client.on('interactionCreate', async interaction => {
   try {
+    if (await handleDelegatedAbsenceInteraction(interaction)) return;
     if (await handleWarnCleanupCommand(interaction)) return;
     if (await handleAutoRoleCommand(interaction)) return;
     if (await handleSanctionInteraction(interaction)) return;

@@ -28,7 +28,7 @@ La commande `/sanctions-auto-role actif:<oui/non>`, réservée à l’utilisateu
 ## Salons d’absence dans `config.json`
 
 - `absenceBoardChannelId` : panneau actualisé chaque minute avec les absences **acceptées et en cours**. Les demandes futures et les absences terminées n’y figurent pas.
-- `absenceRequestChannelId` : panneau avec boutons pour créer une demande et retirer ses propres demandes en attente ou absences acceptées à venir/en cours. La suppression ouvre une liste privée limitée aux absences de la personne connectée.
+- `absenceRequestChannelId` : panneau avec boutons pour créer une demande et retirer ses propres demandes en attente ou absences acceptées à venir/en cours. La suppression ouvre une liste privée limitée aux absences de la personne connectée. Le bouton **Créer pour une personne** est réservé à l’utilisateur `1239641924407660604` ; il sélectionne le membre concerné puis utilise le même formulaire de motif et de dates. La demande et les listes affichent la personne concernée, avec l’auteur de la saisie indiqué dans le message de validation.
 - `absenceReviewChannelId` : demandes avec boutons Accepter/Refuser. Le refus ouvre un formulaire de motif ; le bot envoie ce motif en MP à la personne ayant fait la demande.
 - `timezone` : fuseau des heures entrées et affichées, par défaut `Europe/Paris`.
 
