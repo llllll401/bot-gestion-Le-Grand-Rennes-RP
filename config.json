@@ -9,11 +9,13 @@
   "sanctionRoles": {
     "warn1": "ID_ROLE_WARN_1",
     "warn2": "ID_ROLE_WARN_2",
+    "warn3": "ID_ROLE_WARN_3",
     "suspension3Days": "ID_ROLE_MISE_A_PIED_3_JOURS"
   },
   "sanctionDurationsDays": {
     "warn1": 7,
     "warn2": 7,
+    "warn3": 7,
     "suspension3Days": 3
   },
   "timezone": "Europe/Paris",

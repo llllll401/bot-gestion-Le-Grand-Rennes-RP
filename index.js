@@ -19,12 +19,12 @@ for (const field of ['salon_ping', 'role_ping']) {
   if (config[field] && !/^\d{17,20}$/.test(config[field])) throw new Error(`ID invalide pour ${field} dans config.json`);
 }
 if (config.watchedRoleId && !/^\d{17,20}$/.test(config.watchedRoleId)) throw new Error('ID invalide pour watchedRoleId dans config.json');
-for (const key of ['warn1', 'warn2', 'suspension3Days']) {
+for (const key of ['warn1', 'warn2', 'warn3', 'suspension3Days']) {
   if (!/^\d{17,20}$/.test(config.sanctionRoles?.[key] || '')) throw new Error(`Renseignez sanctionRoles.${key} dans config.json`);
 }
-if (new Set(Object.values(config.sanctionRoles)).size !== 3) throw new Error('Chaque sanction doit avoir un ID de rôle différent.');
-const sanctionDurations = config.sanctionDurationsDays || { warn1: 7, warn2: 7, suspension3Days: 3 };
-for (const key of ['warn1', 'warn2', 'suspension3Days']) {
+if (new Set(Object.values(config.sanctionRoles)).size !== 4) throw new Error('Chaque sanction doit avoir un ID de rôle différent.');
+const sanctionDurations = config.sanctionDurationsDays || { warn1: 7, warn2: 7, warn3: 7, suspension3Days: 3 };
+for (const key of ['warn1', 'warn2', 'warn3', 'suspension3Days']) {
   if (!Number.isFinite(sanctionDurations[key]) || sanctionDurations[key] <= 0 || sanctionDurations[key] > 3650) throw new Error(`Durée invalide pour ${key} dans config.json`);
 }
 const guildId = config.guildId;
@@ -78,7 +78,7 @@ function loadState() {
   const rawSanctions = Array.isArray(parsed.sanctions) ? parsed.sanctions : [];
   const sanctions = rawSanctions.filter(s => s && typeof s === 'object' && typeof s.id === 'string' &&
     isSnowflake(s.userId) && isSnowflake(s.moderatorId) && typeof s.reason === 'string' &&
-    ['warn1', 'warn2', 'suspension3Days'].includes(s.type) && ['active', 'expired', 'cleared', 'revoked', 'failed'].includes(s.status) &&
+    ['warn1', 'warn2', 'warn3', 'suspension3Days'].includes(s.type) && ['active', 'expired', 'cleared', 'revoked', 'failed'].includes(s.status) &&
     Number.isFinite(s.issuedAt) && Number.isFinite(s.expiresAt) && s.expiresAt > s.issuedAt);
   if (absences.length !== parsed.absences.length || sanctions.length !== rawSanctions.length) console.warn('Certaines entrées invalides de absences.json ont été ignorées.');
   return {
@@ -422,7 +422,7 @@ async function decideAbsence(interaction, absence, decision, refusalReason = nul
 const wizardByMessage = new Map();
 const wizardByNonce = new Map();
 const DAY_MS = 86_400_000;
-const tierNames = { warn1: 'Warn 1', warn2: 'Warn 2', suspension3Days: 'Mise à pied — 3 jours' };
+const tierNames = { warn1: 'Warn 1', warn2: 'Warn 2', warn3: 'Warn 3', suspension3Days: 'Mise à pied — 3 jours' };
 const tierRoleId = type => config.sanctionRoles[type];
 const tierDurationMs = type => sanctionDurations[type] * DAY_MS;
 const activeFor = (userId, type, now = Date.now()) => state.sanctions.filter(s => s.userId === userId && s.type === type && s.status === 'active' && s.expiresAt > now);
@@ -450,14 +450,16 @@ function eligibleTiers(member) {
   if (state.sanctions.some(s => s.userId === member.id && s.type === 'suspension3Days' && s.status === 'active' && s.expiresAt > now)) return [];
   const hasWarn1 = activeFor(member.id, 'warn1', now).length > 0;
   const hasWarn2 = activeFor(member.id, 'warn2', now).length > 0;
-  if (hasWarn1 && hasWarn2) return ['suspension3Days'];
+  const hasWarn3 = activeFor(member.id, 'warn3', now).length > 0;
+  if (hasWarn1 && hasWarn2 && hasWarn3) return ['suspension3Days'];
+  if (hasWarn1 && hasWarn2) return ['warn3'];
   if (hasWarn1) return ['warn2'];
   return ['warn1'];
 }
 function revocableTiers(member) {
   if (!member) return [];
   const now = Date.now();
-  return ['warn1', 'warn2', 'suspension3Days'].filter(type =>
+  return ['warn1', 'warn2', 'warn3', 'suspension3Days'].filter(type =>
     state.sanctions.some(s => s.userId === member.id && s.type === type && s.status === 'active' && s.expiresAt > now)
   );
 }
@@ -764,8 +766,8 @@ async function handleSanctionInteraction(interaction) {
     }
     w.type = interaction.values[0];
     if (w.kind === 'revoke') {
-      const rank = { warn1: 1, warn2: 2, suspension3Days: 3 }[w.type];
-      const cascade = rank === 1 ? 'Warn 1 sera retiré ; Warn 2 deviendra Warn 1 et la mise à pied deviendra Warn 2.' : rank === 2 ? 'Warn 2 sera retiré ; la mise à pied deviendra Warn 2.' : 'Seule la mise à pied sera retirée.';
+      const rank = sanctionRanks[w.type];
+      const cascade = rank === 4 ? 'Seule la mise à pied sera retirée.' : `Cette sanction et toutes les sanctions supérieures seront retirées/rétrogradées d’un rang : ${Object.entries(sanctionRanks).filter(([, tierRank]) => tierRank >= rank).map(([type]) => tierNames[type]).join(' → ')}.`;
       await interaction.editReply({ content: `${sanctionWorkflowDescription(w)}\n⚠️ ${cascade}`, components: revokeWizardComponents(w), allowedMentions: { parse: [] } });
     }
     else await refreshWizard(interaction, w);
@@ -858,7 +860,7 @@ async function issueSanction(interaction, w, reason) {
   try { return await applySanction(interaction, w, reason); }
   finally { sanctionIssueInFlight.delete(key); }
 }
-const sanctionRanks = { warn1: 1, warn2: 2, suspension3Days: 3 };
+const sanctionRanks = { warn1: 1, warn2: 2, warn3: 3, suspension3Days: 4 };
 const sanctionRemovalInFlight = new Set();
 async function revokeSanction(interaction, member, type) {
   if (sanctionRemovalInFlight.has(member.id)) return interaction.editReply('Un retrait de sanction est déjà en cours pour cette personne.');
@@ -869,7 +871,7 @@ async function revokeSanction(interaction, member, type) {
     if (!impacted.length) return interaction.editReply('Aucune sanction active de ce niveau ou supérieure n’a été trouvée.');
     const now = Date.now();
     const snapshots = state.sanctions.filter(s => s.userId === member.id && s.status === 'active').map(s => ({ sanction: s, data: { ...s } }));
-    const rankTypes = ['warn1', 'warn2', 'suspension3Days'];
+    const rankTypes = ['warn1', 'warn2', 'warn3', 'suspension3Days'];
     for (const sanction of impacted) {
       if (sanction.type === type) {
         if (sanction.type === 'suspension3Days') {
@@ -895,10 +897,13 @@ async function revokeSanction(interaction, member, type) {
         sanction.typeBeforePromotion = previousType;
         sanction.promotedAt = now;
         sanction.promotedByRemoval = type;
-        if (sanction.type === 'warn1') sanction.parentWarn1Id = null;
+        if (sanction.type === 'warn1') { sanction.parentWarn1Id = null; sanction.parentWarn2Id = null; }
         else if (sanction.type === 'warn2') {
           const warn1 = state.sanctions.find(s => s.userId === member.id && s.status === 'active' && s.type === 'warn1' && s !== sanction);
-          sanction.parentWarn1Id = warn1?.id || null;
+          sanction.parentWarn1Id = warn1?.id || null; sanction.parentWarn2Id = null;
+        } else if (sanction.type === 'warn3') {
+          const warn2 = state.sanctions.find(s => s.userId === member.id && s.status === 'active' && s.type === 'warn2' && s !== sanction);
+          sanction.parentWarn1Id = null; sanction.parentWarn2Id = warn2?.id || null;
         }
       }
     }
@@ -912,7 +917,10 @@ async function revokeSanction(interaction, member, type) {
     const removedTypes = Object.keys(sanctionRanks).filter(t => sanctionRanks[t] >= rank);
     const stillPresent = removedTypes.filter(t => member.roles.cache.has(tierRoleId(t)) && !state.sanctions.some(s => s.userId === member.id && s.type === t && s.status === 'active'));
     if (stillPresent.length) return interaction.editReply('Le retrait est sauvegardé, mais un ou plusieurs rôles n’ont pas pu être enlevés. Le bot réessaiera automatiquement ; vérifie sa permission Gérer les rôles et la hiérarchie.');
-    const cascadeText = rank === 1 ? 'Warn 1 retiré. Le Warn 2 est devenu Warn 1 et la mise à pied est devenue Warn 2 ; motifs et échéances conservés.' : rank === 2 ? 'Warn 2 retiré. La mise à pied est devenue Warn 2 ; motif et échéance conservés.' : 'Mise à pied retirée.';
+    const moved = snapshots.filter(({ sanction, data }) => sanction.status === 'active' && sanction.type !== data.type);
+    const cascadeText = moved.length
+      ? `${tierNames[type]} retiré. Sanctions supérieures rétrogradées d’un rang en conservant leurs motifs et échéances : ${moved.map(({ data, sanction }) => `${tierNames[data.type]} → ${tierNames[sanction.type]}`).join(' ; ')}.`
+      : `${tierNames[type]} retiré.`;
     return interaction.editReply(cascadeText);
   } finally { sanctionRemovalInFlight.delete(member.id); }
 }
@@ -935,15 +943,21 @@ async function applySanction(interaction, w, reason) {
     if (!priorWarn1) return interaction.editReply('Warn 2 exige un Warn 1 encore actif dans le registre des sanctions.');
     parentWarn1Id = priorWarn1.id; expiresAt = priorWarn1.expiresAt + tierDurationMs('warn2');
   }
+  let parentWarn2Id = null;
+  if (w.type === 'warn3') {
+    const priorWarn2 = activeFor(member.id, 'warn2').sort((a, b) => b.expiresAt - a.expiresAt)[0];
+    if (!priorWarn2) return interaction.editReply('Warn 3 exige un Warn 2 encore actif dans le registre des sanctions.');
+    parentWarn2Id = priorWarn2.id; expiresAt = priorWarn2.expiresAt + tierDurationMs('warn3');
+  }
   if (w.type === 'suspension3Days') {
-    if (!w.quickSuspension && (!activeFor(member.id, 'warn1').length || !activeFor(member.id, 'warn2').length)) return interaction.editReply('Dans le parcours normal, la mise à pied exige Warn 1 et Warn 2 encore actifs.');
+    if (!w.quickSuspension && !['warn1', 'warn2', 'warn3'].every(type => activeFor(member.id, type).length)) return interaction.editReply('Dans le parcours normal, la mise à pied exige Warn 1, Warn 2 et Warn 3 encore actifs.');
     expiresAt = Date.now() + tierDurationMs('suspension3Days');
   }
   const sanction = {
     id: randomUUID(), userId: member.id, moderatorId: interaction.user.id, type: w.type, reason,
     targetUsername: member.user.username, targetDisplayName: member.displayName,
     mentionRoleIds: w.mentionRoleIds.slice(0, 5), issuedAt: Date.now(), expiresAt, status: 'active',
-    parentWarn1Id, roleApplied: false, createdLogPending: true, expiryLogPending: false,
+    parentWarn1Id, parentWarn2Id, roleApplied: false, createdLogPending: true, expiryLogPending: false,
     watchedRoleWasPresent: w.type === 'suspension3Days' && Boolean(config.watchedRoleId && member.roles.cache.has(config.watchedRoleId)),
     watchedRoleRemoved: false, watchedRoleRestorePending: false,
     permissionNoticePending: w.type === 'suspension3Days' && config.salon_ping && config.role_ping ? 'remove' : null
@@ -978,7 +992,7 @@ function sanctionLogEmbed(sanction, mode = 'created') {
   const reasonChangeDetails = reasonChanged ? `\n**Ancien motif :** ${safeText(sanction.previousReason, 800)}\n**Nouveau motif :** ${safeText(sanction.reason, 800)}` : '';
   const cascade = revoked ? `\n**Action :** retrait de ${tierNames[sanction.revocationCascadeFrom] || 'la sanction'} ; les sanctions supérieures actives ont été rétrogradées d’un rang en conservant leur motif.` : '';
   return new EmbedBuilder().setColor(expired || cleared || revoked ? 0x95a5a6 : 0xe74c3c).setTitle(title)
-    .setDescription(`**Personne :** <@${sanction.userId}>\n**${staffLabel} :** <@${staffId}>${reasonChanged ? reasonChangeDetails : `\n**Motif :** ${safeText(sanction.reason, 800)}`}\n**${dateLabel} :** ${displayDate(expired || cleared || revoked || reasonChanged ? eventTime : sanction.expiresAt)}${sanction.type === 'suspension3Days' && (expired || cleared) ? '\nLes rôles Warn 1 et Warn 2 ont aussi été retirés.' : ''}${expired && sanction.promotedSanctionId ? '\nLe Warn 1 a expiré ; le Warn 2 suivant devient Warn 1 et son compte à rebours commence maintenant.' : ''}${cascade}`)
+    .setDescription(`**Personne :** <@${sanction.userId}>\n**${staffLabel} :** <@${staffId}>${reasonChanged ? reasonChangeDetails : `\n**Motif :** ${safeText(sanction.reason, 800)}`}\n**${dateLabel} :** ${displayDate(expired || cleared || revoked || reasonChanged ? eventTime : sanction.expiresAt)}${sanction.type === 'suspension3Days' && (expired || cleared) ? '\nLes rôles Warn 1, Warn 2 et Warn 3 ont aussi été retirés.' : ''}${expired && sanction.promotedSanctionId ? '\nUn Warn inférieur a expiré ; la sanction suivante a été rétrogradée d’un rang et son échéance conservée.' : ''}${cascade}`)
     .setFooter({ text: `Sanction ${sanction.id}` }).setTimestamp(eventTime);
 }
 async function sendSanctionLog(sanction, mode) {
@@ -1063,29 +1077,48 @@ async function reconcileSanctionsPass() {
           suspension.status = 'expired'; suspension.expiryLogPending = true; suspension.expiryRolesSynced = false;
           if (!suspension.roleApplied) suspension.createdLogPending = false;
         }
-        for (const warning of state.sanctions.filter(s => s.userId === userId && ['warn1', 'warn2'].includes(s.type) && s.status === 'active')) {
+        for (const warning of state.sanctions.filter(s => s.userId === userId && ['warn1', 'warn2', 'warn3'].includes(s.type) && s.status === 'active')) {
           warning.status = 'cleared'; warning.expiryLogPending = true; warning.expiryRolesSynced = false; warning.clearedAt = now;
         }
         changed = true;
       }
     } else {
-      const expiredWarn1s = state.sanctions.filter(s => s.userId === userId && s.type === 'warn1' && s.status === 'active' && s.expiresAt <= now);
-      for (const warn1 of expiredWarn1s) {
-        warn1.status = 'expired'; warn1.expiryLogPending = true; warn1.expiryRolesSynced = false;
-        if (!warn1.roleApplied) warn1.createdLogPending = false;
-        const nextWarn = state.sanctions.filter(s => s.userId === userId && s.type === 'warn2' && s.status === 'active' && s.expiresAt > now)
-          .sort((a, b) => a.expiresAt - b.expiresAt)[0];
-        if (nextWarn) {
-          nextWarn.type = 'warn1';
-          nextWarn.typeBeforePromotion = 'warn2';
-          nextWarn.promotedAt = now;
-          nextWarn.promotionReason = 'warn1_expired';
-          nextWarn.parentWarn1Id = null;
-          warn1.promotedSanctionId = nextWarn.id;
-        }
+      const expiredWarnings = state.sanctions.filter(s => s.userId === userId && ['warn1', 'warn2', 'warn3'].includes(s.type) && s.status === 'active' && s.expiresAt <= now);
+      const activeWarningsAtStart = state.sanctions.filter(s => s.userId === userId && ['warn1', 'warn2', 'warn3'].includes(s.type) && s.status === 'active' && s.expiresAt > now)
+        .map(s => ({ sanction: s, originalType: s.type, originalRank: sanctionRanks[s.type] }));
+      for (const expiredWarning of expiredWarnings) {
+        expiredWarning.status = 'expired'; expiredWarning.expiryLogPending = true; expiredWarning.expiryRolesSynced = false;
+        if (!expiredWarning.roleApplied) expiredWarning.createdLogPending = false;
         changed = true;
       }
-      for (const sanction of state.sanctions.filter(s => s.userId === userId && ['warn1', 'warn2'].includes(s.type) && s.status === 'active' && s.expiresAt <= now)) {
+      const promotions = [];
+      for (const { sanction, originalType, originalRank } of activeWarningsAtStart) {
+        const expiredLowerLevels = expiredWarnings.filter(s => sanctionRanks[s.type] < originalRank).length;
+        const targetRank = Math.max(1, originalRank - expiredLowerLevels);
+        const targetType = ['warn1', 'warn2', 'warn3'][targetRank - 1];
+        if (targetType !== originalType) {
+          sanction.type = targetType;
+          sanction.typeBeforePromotion = originalType;
+          sanction.promotedAt = now;
+          sanction.promotionReason = 'lower_warning_expired';
+          promotions.push({ sanction, originalRank, targetRank });
+        }
+      }
+      for (const promotion of promotions) {
+        const { sanction, targetRank } = promotion;
+        sanction.parentWarn1Id = targetRank === 2
+          ? state.sanctions.find(s => s.userId === userId && s.status === 'active' && s.type === 'warn1' && s !== sanction)?.id || null
+          : null;
+        sanction.parentWarn2Id = targetRank === 3
+          ? state.sanctions.find(s => s.userId === userId && s.status === 'active' && s.type === 'warn2' && s !== sanction)?.id || null
+          : null;
+      }
+      for (const expiredWarning of expiredWarnings) {
+        const oldRank = sanctionRanks[expiredWarning.type];
+        const next = promotions.find(p => p.originalRank > oldRank);
+        if (next) expiredWarning.promotedSanctionId = next.sanction.id;
+      }
+      for (const sanction of state.sanctions.filter(s => s.userId === userId && ['warn1', 'warn2', 'warn3'].includes(s.type) && s.status === 'active' && s.expiresAt <= now)) {
         sanction.status = 'expired'; sanction.expiryLogPending = true; sanction.expiryRolesSynced = false;
         if (!sanction.roleApplied) sanction.createdLogPending = false;
         changed = true;
@@ -1116,9 +1149,9 @@ async function reconcileSanctionsPass() {
     }
     const hasSuspension = active.some(s => s.type === 'suspension3Days');
     const desired = new Set(); let roleSyncSucceeded = true;
-    for (const type of ['warn1', 'warn2']) if (active.some(s => s.type === type && (hasSuspension || s.expiresAt > Date.now()) && (!s.roleRestoreSuppressed || !s.roleApplied))) desired.add(tierRoleId(type));
+    for (const type of ['warn1', 'warn2', 'warn3']) if (active.some(s => s.type === type && (hasSuspension || s.expiresAt > Date.now()) && (!s.roleRestoreSuppressed || !s.roleApplied))) desired.add(tierRoleId(type));
     if (hasSuspension && active.some(s => s.type === 'suspension3Days' && (!s.roleRestoreSuppressed || !s.roleApplied))) desired.add(tierRoleId('suspension3Days'));
-    for (const type of ['warn1', 'warn2', 'suspension3Days']) {
+    for (const type of ['warn1', 'warn2', 'warn3', 'suspension3Days']) {
       const roleId = tierRoleId(type); const present = member.roles.cache.has(roleId); const want = desired.has(roleId);
       try {
         if (want && !present) {
@@ -1212,11 +1245,11 @@ async function checkWatchedRoleMembership(fetchMembers = false) {
       }
       try {
         if (member) {
-          const warningRoleIds = ['warn1', 'warn2'].map(tierRoleId).filter(id => member.roles.cache.has(id));
+          const warningRoleIds = ['warn1', 'warn2', 'warn3'].map(tierRoleId).filter(id => member.roles.cache.has(id));
           if (warningRoleIds.length) await member.roles.remove(warningRoleIds, 'Retrait des avertissements après perte du rôle surveillé');
         }
         const previousSanctions = state.sanctions;
-        const remainingSanctions = previousSanctions.filter(s => !(s.userId === userId && ['warn1', 'warn2'].includes(s.type)));
+        const remainingSanctions = previousSanctions.filter(s => !(s.userId === userId && ['warn1', 'warn2', 'warn3'].includes(s.type)));
         if (remainingSanctions.length !== previousSanctions.length) {
           state.sanctions = remainingSanctions;
           try { saveState(); }
@@ -1224,7 +1257,7 @@ async function checkWatchedRoleMembership(fetchMembers = false) {
         }
         roleWatchState.pendingRemovalUserIds = roleWatchState.pendingRemovalUserIds.filter(id => id !== userId);
         saveRoleWatchState();
-        console.log(`Warn et rôles Warn 1/2 supprimés pour ${userId} après perte du rôle surveillé.`);
+        console.log(`Warn et rôles Warn 1/2/3 supprimés pour ${userId} après perte du rôle surveillé.`);
       } catch (error) { console.error(`Nettoyage des Warn pour ${userId} impossible (nouvel essai à la prochaine minute):`, error.message); }
     }
   } catch (error) { console.error('Vérification du rôle surveillé impossible:', error.message); }
@@ -1384,13 +1417,13 @@ async function handleWarnCleanupCommand(interaction) {
     const watchedRole = await guild.roles.fetch(config.watchedRoleId).catch(() => null);
     if (!watchedRole) { await interaction.editReply('Le rôle indiqué par `watchedRoleId` est introuvable. Aucun nettoyage effectué.'); return true; }
     const [warnRoles, suspensionRole] = await Promise.all([
-      Promise.all(['warn1', 'warn2'].map(type => guild.roles.fetch(tierRoleId(type)).catch(() => null))),
+      Promise.all(['warn1', 'warn2', 'warn3'].map(type => guild.roles.fetch(tierRoleId(type)).catch(() => null))),
       guild.roles.fetch(tierRoleId('suspension3Days')).catch(() => null)
     ]);
-    if (warnRoles.some(role => !role) || !suspensionRole) { await interaction.editReply('Un rôle Warn 1, Warn 2 ou mise à pied est introuvable. Aucun nettoyage effectué.'); return true; }
+    if (warnRoles.some(role => !role) || !suspensionRole) { await interaction.editReply('Un rôle Warn 1, Warn 2, Warn 3 ou mise à pied est introuvable. Aucun nettoyage effectué.'); return true; }
     const candidates = new Set();
     for (const role of warnRoles) for (const [userId] of role.members) candidates.add(userId);
-    for (const sanction of state.sanctions) if (['warn1', 'warn2'].includes(sanction.type)) candidates.add(sanction.userId);
+    for (const sanction of state.sanctions) if (['warn1', 'warn2', 'warn3'].includes(sanction.type)) candidates.add(sanction.userId);
 
     let cleaned = 0, skippedSuspension = 0, skippedWatchedRole = 0, failed = 0;
     const previousSanctions = state.sanctions;
@@ -1403,10 +1436,10 @@ async function handleWarnCleanupCommand(interaction) {
       if (hasSuspension) { skippedSuspension++; continue; }
       try {
         if (member) {
-          const warningRoleIds = ['warn1', 'warn2'].map(tierRoleId).filter(roleId => member.roles.cache.has(roleId));
+          const warningRoleIds = ['warn1', 'warn2', 'warn3'].map(tierRoleId).filter(roleId => member.roles.cache.has(roleId));
           if (warningRoleIds.length) await member.roles.remove(warningRoleIds, 'Nettoyage manuel des Warn : membre sans watchedRoleId');
         }
-        for (const sanction of state.sanctions) if (sanction.userId === userId && ['warn1', 'warn2'].includes(sanction.type)) sanctionsToRemove.add(sanction.id);
+        for (const sanction of state.sanctions) if (sanction.userId === userId && ['warn1', 'warn2', 'warn3'].includes(sanction.type)) sanctionsToRemove.add(sanction.id);
         cleaned++;
       } catch (error) { failed++; console.error(`Nettoyage manuel des Warn pour ${userId} impossible:`, error.message); }
     }
