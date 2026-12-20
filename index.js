@@ -276,6 +276,17 @@ async function openDelegatedAbsenceWizard(interaction) {
   delegatedAbsenceWizardByMessage.set(message.id, { ownerId: interaction.user.id });
   const timer = setTimeout(() => delegatedAbsenceWizardByMessage.delete(message.id), 5 * 60_000); timer.unref?.();
 }
+async function notifyAbsenceOwner(absence, title, message) {
+  const user = await client.users.fetch(absence.userId).catch(() => null);
+  if (!user) return false;
+  try {
+    await user.send({ embeds: [new EmbedBuilder().setColor(0x3498db).setTitle(title).setDescription(message).setTimestamp()], allowedMentions: { parse: [] } });
+    return true;
+  } catch (error) {
+    console.warn(`Notification privée impossible pour la demande d’absence ${absence.id} (utilisateur ${absence.userId}) :`, error.message);
+    return false;
+  }
+}
 async function submitAbsence(interaction, targetUserId = interaction.user.id, createdBy = null) {
   let startAt, endAt;
   try {
@@ -306,7 +317,8 @@ async function submitAbsence(interaction, targetUserId = interaction.user.id, cr
     console.error('Création de la demande impossible :', error);
     return interaction.editReply('Impossible d’enregistrer/envoyer la demande. Préviens un administrateur.');
   }
-  return interaction.editReply('Ta demande d’absence a été envoyée pour validation.');
+  const notified = await notifyAbsenceOwner(absence, 'Demande d’absence envoyée en vérification', `Ta demande du ${displayDate(absence.startAt)} au ${displayDate(absence.endAt)} a bien été envoyée au staff pour vérification.`);
+  return interaction.editReply(`Demande envoyée au staff pour vérification.${notified ? '' : ' Je n’ai pas pu t’envoyer de message privé ; vérifie tes paramètres de confidentialité.'}`);
 }
 const cancellationWizardByMessage = new Map();
 const absenceCancellationInFlight = new Set();
@@ -384,7 +396,8 @@ async function handleAbsenceCancellation(interaction) {
     catch (error) { console.error('Absence annulée mais synchronisation du message de validation en attente :', error); }
     absenceCancellationInFlight.delete(absence.id);
     await refreshBoard();
-    return interaction.editReply('Ton absence a été retirée.');
+    const notified = await notifyAbsenceOwner(absence, 'Absence annulée', `Ton absence du ${displayDate(absence.startAt)} au ${displayDate(absence.endAt)} a bien été annulée.`);
+    return interaction.editReply(`Absence annulée.${notified ? '' : ' Le message privé de confirmation n’a pas pu être envoyé.'}`);
   }
   return false;
 }
@@ -408,13 +421,11 @@ async function decideAbsence(interaction, absence, decision, refusalReason = nul
   }
   try { await postReview(absence); }
   catch (error) { console.error('La décision est enregistrée, mais le message de validation n’a pas pu être actualisé :', error); }
-  if (decision === 'rejected') {
-    const user = await client.users.fetch(absence.userId).catch(() => null);
-    if (user) await user.send({ embeds: [new EmbedBuilder().setColor(0xe74c3c).setTitle('Demande d’absence refusée')
-      .setDescription(`Ta demande du ${displayDate(absence.startAt)} au ${displayDate(absence.endAt)} a été refusée.\n**Motif :** ${safeText(refusalReason)}`)
-      .setFooter({ text: `Décision par ${interaction.user.tag}` }).setTimestamp()], allowedMentions: { parse: [] } }).catch(() => null);
-  }
-  await interaction.editReply(decision === 'approved' ? 'Absence acceptée.' : 'Absence refusée. Un message privé a été envoyé si la personne accepte les MP.');
+  const notified = decision === 'approved'
+    ? await notifyAbsenceOwner(absence, 'Demande d’absence acceptée', `Ta demande du ${displayDate(absence.startAt)} au ${displayDate(absence.endAt)} a été acceptée.`)
+    : await notifyAbsenceOwner(absence, 'Demande d’absence refusée', `Ta demande du ${displayDate(absence.startAt)} au ${displayDate(absence.endAt)} a été refusée.\n**Motif :** ${safeText(refusalReason)}`);
+  const decisionLabel = decision === 'approved' ? 'Absence acceptée.' : 'Absence refusée.';
+  await interaction.editReply(`${decisionLabel}${notified ? '' : ' Impossible d’envoyer le message privé à la personne.'}`);
   if (decision === 'approved') await refreshBoard();
   } finally { absenceCancellationInFlight.delete(absence.id); }
 }
