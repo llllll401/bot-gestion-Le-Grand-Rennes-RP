@@ -1236,7 +1236,6 @@ async function checkWatchedRoleMembership(fetchMembers = false) {
     roleWatchState.snapshotUserIds = currentUserIds;
     saveRoleWatchState();
 
-    const guildMemberIds = new Set(guild.members.cache.keys());
     for (const userId of [...roleWatchState.pendingRemovalUserIds]) {
       if (currentSet.has(userId)) {
         roleWatchState.pendingRemovalUserIds = roleWatchState.pendingRemovalUserIds.filter(id => id !== userId);
@@ -1247,12 +1246,15 @@ async function checkWatchedRoleMembership(fetchMembers = false) {
       const restoringSuspensionRole = state.sanctions.some(s => s.userId === userId && s.watchedRoleRestorePending);
       if (activeSuspension || restoringSuspensionRole) continue;
       let member = null;
-      if (guildMemberIds.has(userId)) member = guild.members.cache.get(userId);
-      else {
-        try { member = await guild.members.fetch({ user: userId, force: true }); }
-        catch (error) {
-          if (error.code !== 10007) { console.error(`Récupération du membre ${userId} pour le nettoyage des Warn impossible:`, error.message); continue; }
-        }
+      try { member = await guild.members.fetch({ user: userId, force: true }); }
+      catch (error) {
+        if (error.code !== 10007) { console.error(`Récupération du membre ${userId} pour le nettoyage des Warn impossible:`, error.message); continue; }
+      }
+      // Le rôle a pu être réattribué depuis la prise de l’instantané ; ne nettoie jamais sur un cache périmé.
+      if (member?.roles.cache.has(config.watchedRoleId)) {
+        roleWatchState.pendingRemovalUserIds = roleWatchState.pendingRemovalUserIds.filter(id => id !== userId);
+        saveRoleWatchState();
+        continue;
       }
       try {
         if (member) {
@@ -1284,21 +1286,20 @@ async function removeAbsencesForMembersWithoutWatchedRole() {
     if (!watchedRole) throw new Error(`Le rôle surveillé ${config.watchedRoleId} est introuvable.`);
     const now = Date.now();
     const candidateUserIds = [...new Set(state.absences
-      .filter(absence => absence.status === 'approved' && absence.endAt > now)
+      .filter(absence => ['pending', 'approved'].includes(absence.status) && absence.endAt > now)
       .map(absence => absence.userId))];
     const affectedUserIds = [];
     for (const userId of candidateUserIds) {
       if (watchedRole.members.has(userId)) continue;
-      let member = guild.members.cache.get(userId) || null;
-      if (!member) {
-        try { member = await guild.members.fetch({ user: userId, force: true }); }
-        catch (error) {
-          if (error.code !== 10007) {
-            console.error(`Vérification du rôle surveillé pour l’absence de ${userId} impossible; nouvel essai au prochain cycle:`, error.message);
-            continue;
-          }
+      let member = null;
+      try { member = await guild.members.fetch({ user: userId, force: true }); }
+      catch (error) {
+        if (error.code !== 10007) {
+          console.error(`Vérification du rôle surveillé pour l’absence de ${userId} impossible; nouvel essai au prochain cycle:`, error.message);
+          continue;
         }
       }
+      // Vérifie le rôle sur un état frais avant de supprimer les demandes, pas uniquement dans le cache local.
       if (member?.roles.cache.has(config.watchedRoleId)) continue;
       const suspensionRolePresent = Boolean(member?.roles.cache.has(tierRoleId('suspension3Days')));
       const activeSuspensionInState = state.sanctions.some(s => s.userId === userId && s.type === 'suspension3Days' && s.status === 'active' && s.expiresAt > now);
